@@ -329,6 +329,7 @@ static void after_show_mount(hook_fargs2_t *args, void *udata)
     size_t old_count = (size_t)args->local.data0;
     if (m->count <= old_count || m->count > m->size) return;
 
+    /* Roll back seq_file->count to drop the just-formatted mount line without touching root/init views */
     const char *line = m->buf + old_count;
     size_t len = m->count - old_count;
     for (unsigned long i = 0; i < sizeof(suspicious_mount_markers) / sizeof(suspicious_mount_markers[0]); i++) {
@@ -375,12 +376,14 @@ static void after_getname_flags(hook_fargs3_t *args, void *udata)
         if (strcmp(path, r->v_path) != 0) continue;
 
         if (r->flags & VFS_FLAG_WHITEOUT) {
+            /* Release the original filename struct before returning -ENOENT */
             if (fn_putname) fn_putname(res);
             args->ret = (uint64_t)(long)(-ENOENT);
             vfs_redirect_count++;
             return;
         }
         if (r->r_path[0] && fn_kstrdup) {
+            /* putname() kfree()s res->name when res->name != res->iname, so kstrdup() avoids leaks */
             char *dup = fn_kstrdup(r->r_path, GFP_KERNEL_VAL);
             if (dup) {
                 res->name = dup;
@@ -622,6 +625,7 @@ static long redbull_duck_hide_init(const char *args, const char *event, void *__
     fn_kfree = (typeof(fn_kfree))kallsyms_lookup_name("kfree");
 
     if (fn_register_key_type && fn_arch_copy_from_user && fn_getname_flags && fn_kstrdup) {
+        /* Only register fallback key_types if the kernel doesn't already provide them (-EEXIST) */
         if (fn_register_key_type(&nm_fallback_key_type) == 0) nm_registered = 1;
         if (fn_register_key_type(&hm_fallback_key_type) == 0) hm_registered = 1;
         if (nm_registered || hm_registered) {
