@@ -24,7 +24,6 @@
 #include <hook.h>
 #include <kputils.h>
 #include <kallsyms.h>
-#include <kpmalloc.h>
 
 KPM_NAME("redbull-duck-hide");
 KPM_VERSION("1.2.0");
@@ -170,6 +169,8 @@ static int (*fn_capable)(int cap) = 0;
 static void *fn_getname_flags = 0;
 static void (*fn_putname)(struct kpm_filename *name) = 0;
 static char *(*fn_kstrdup)(const char *s, unsigned int gfp) = 0;
+static void *(*fn_kmalloc)(size_t size, unsigned int gfp) = 0;
+static void (*fn_kfree)(const void *ptr) = 0;
 static void *fn_show_mountinfo = 0;
 static void *fn_show_vfsmnt = 0;
 
@@ -447,18 +448,18 @@ static int vfs_del_rule(int is_hm, uint32_t uid, uint32_t uid_end, const char *v
 
 static int handle_vfs_payload(unsigned long user_addr, int is_hm)
 {
-    if (!fn_arch_copy_from_user) return -EFAULT;
-    struct vfs_payload *p = (struct vfs_payload *)kp_malloc(sizeof(*p));
+    if (!fn_arch_copy_from_user || !fn_kmalloc || !fn_kfree) return -EFAULT;
+    struct vfs_payload *p = (struct vfs_payload *)fn_kmalloc(sizeof(*p), GFP_KERNEL_VAL);
     if (!p) return -ENOMEM;
 
     if (fn_arch_copy_from_user(p, (const void __user *)user_addr, sizeof(*p)) != 0) {
-        kp_free(p);
+        fn_kfree(p);
         return -EFAULT;
     }
 
     uint64_t expected_magic = is_hm ? HM_MAGIC_SIG : NM_MAGIC_SIG;
     if (p->magic != expected_magic) {
-        kp_free(p);
+        fn_kfree(p);
         return -EFAULT;
     }
 
@@ -566,7 +567,7 @@ static int handle_vfs_payload(unsigned long user_addr, int is_hm)
     }
 
     (void)compat_copy_to_user((void __user *)user_addr, p, sizeof(*p));
-    kp_free(p);
+    fn_kfree(p);
     return 0;
 }
 
@@ -617,6 +618,8 @@ static long redbull_duck_hide_init(const char *args, const char *event, void *__
     fn_getname_flags = (void *)kallsyms_lookup_name("getname_flags");
     fn_putname = (typeof(fn_putname))kallsyms_lookup_name("putname");
     fn_kstrdup = (typeof(fn_kstrdup))kallsyms_lookup_name("kstrdup");
+    fn_kmalloc = (typeof(fn_kmalloc))kallsyms_lookup_name("__kmalloc");
+    fn_kfree = (typeof(fn_kfree))kallsyms_lookup_name("kfree");
 
     if (fn_register_key_type && fn_arch_copy_from_user && fn_getname_flags && fn_kstrdup) {
         if (fn_register_key_type(&nm_fallback_key_type) == 0) nm_registered = 1;
