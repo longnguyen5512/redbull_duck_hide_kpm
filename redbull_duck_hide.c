@@ -27,10 +27,10 @@
 #include <kpmalloc.h>
 
 KPM_NAME("redbull-duck-hide");
-KPM_VERSION("1.1.0");
+KPM_VERSION("1.2.0");
 KPM_LICENSE("GPL v2");
 KPM_AUTHOR("nyx");
-KPM_DESCRIPTION("Duck Detector stealth + fallback NoMount & HybridMount VFS KPM");
+KPM_DESCRIPTION("Duck Detector stealth, mountinfo hiding & fallback NoMount/HybridMount VFS KPM");
 
 #define APP_UID_MIN 10000u
 #define UTS_FIELD_LEN 65
@@ -63,6 +63,13 @@ struct kpm_filename {
     int refcnt;
     void *aname;
     const char iname[];
+};
+
+struct kpm_seq_file {
+    char *buf;
+    size_t size;
+    size_t from;
+    size_t count;
 };
 
 struct kpm_new_utsname {
@@ -163,15 +170,19 @@ static int (*fn_capable)(int cap) = 0;
 static void *fn_getname_flags = 0;
 static void (*fn_putname)(struct kpm_filename *name) = 0;
 static char *(*fn_kstrdup)(const char *s, unsigned int gfp) = 0;
+static void *fn_show_mountinfo = 0;
+static void *fn_show_vfsmnt = 0;
 
 static int nm_registered = 0;
 static int hm_registered = 0;
 static int getname_hooked = 0;
+static int mount_hooked = 0;
 
 static int enabled = 1;
 static unsigned long blocked_path_count = 0;
 static unsigned long sanitized_uname_count = 0;
 static unsigned long vfs_redirect_count = 0;
+static unsigned long hidden_mount_count = 0;
 
 static inline int is_app_uid(void)
 {
@@ -276,6 +287,54 @@ static void after_uname(hook_fargs1_t *args, void *udata)
         strip_suffix(rel, "-dirty");
         if (compat_copy_to_user(u_uts->release, rel, sizeof(rel)) == 0) {
             sanitized_uname_count++;
+        }
+    }
+}
+
+/* --- Hybrid Mount / OverlayFS / Magic Mount stealth in /proc/mounts & mountinfo --- */
+static int buf_contains(const char *haystack, size_t hlen, const char *needle)
+{
+    size_t nlen = strlen(needle);
+    if (!nlen || hlen < nlen) return 0;
+    for (size_t i = 0; i <= hlen - nlen; i++) {
+        if (haystack[i] == needle[0] && !memcmp(haystack + i, needle, nlen)) return 1;
+    }
+    return 0;
+}
+
+static const char *suspicious_mount_markers[] = {
+    "/data/adb",
+    "overlay",
+    "KSU",
+    "hybrid",
+    "magisk",
+    "apatch",
+    "/dev/block/loop",
+    "debug_ramdisk",
+};
+
+static void before_show_mount(hook_fargs2_t *args, void *udata)
+{
+    struct kpm_seq_file *m = (struct kpm_seq_file *)args->arg0;
+    args->local.data0 = m ? (uint64_t)m->count : 0;
+}
+
+static void after_show_mount(hook_fargs2_t *args, void *udata)
+{
+    if ((long)args->ret != 0 || !is_app_uid()) return;
+    struct kpm_seq_file *m = (struct kpm_seq_file *)args->arg0;
+    if (!m || !m->buf) return;
+
+    size_t old_count = (size_t)args->local.data0;
+    if (m->count <= old_count || m->count > m->size) return;
+
+    const char *line = m->buf + old_count;
+    size_t len = m->count - old_count;
+    for (unsigned long i = 0; i < sizeof(suspicious_mount_markers) / sizeof(suspicious_mount_markers[0]); i++) {
+        if (buf_contains(line, len, suspicious_mount_markers[i])) {
+            m->count = old_count;
+            hidden_mount_count++;
+            return;
         }
     }
 }
@@ -569,8 +628,17 @@ static long redbull_duck_hide_init(const char *args, const char *event, void *__
         }
     }
 
-    pr_info("redbull-duck-hide: init err=%d nm_fallback=%d hm_fallback=%d getname=%d\n",
-            err, nm_registered, hm_registered, getname_hooked);
+    fn_show_mountinfo = (void *)kallsyms_lookup_name("show_mountinfo");
+    fn_show_vfsmnt = (void *)kallsyms_lookup_name("show_vfsmnt");
+    if (fn_show_mountinfo && hook_wrap2(fn_show_mountinfo, before_show_mount, after_show_mount, 0) == HOOK_NO_ERR) {
+        mount_hooked |= 1;
+    }
+    if (fn_show_vfsmnt && hook_wrap2(fn_show_vfsmnt, before_show_mount, after_show_mount, 0) == HOOK_NO_ERR) {
+        mount_hooked |= 2;
+    }
+
+    pr_info("redbull-duck-hide: init err=%d nm_fb=%d hm_fb=%d getname=%d mount=%d\n",
+            err, nm_registered, hm_registered, getname_hooked, mount_hooked);
     return 0;
 }
 
@@ -580,8 +648,8 @@ static long redbull_duck_hide_ctl0(const char *args, char *__user out_msg, int o
         if (!strcmp(args, "enable")) enabled = 1;
         else if (!strcmp(args, "disable")) enabled = 0;
     }
-    pr_info("redbull-duck-hide: enabled=%d blocked=%lu uname=%lu nm_fb=%d hm_fb=%d vfs_redir=%lu\n",
-            enabled, blocked_path_count, sanitized_uname_count,
+    pr_info("redbull-duck-hide: enabled=%d blocked=%lu uname=%lu mount_hide=%lu nm_fb=%d hm_fb=%d vfs_redir=%lu\n",
+            enabled, blocked_path_count, sanitized_uname_count, hidden_mount_count,
             nm_registered, hm_registered, vfs_redirect_count);
     return 0;
 }
@@ -594,6 +662,8 @@ static long redbull_duck_hide_exit(void *__user reserved)
     fp_unhook_syscalln(__NR3264_fstatat, before_newfstatat, 0);
     fp_unhook_syscalln(__NR_uname, 0, after_uname);
 
+    if ((mount_hooked & 1) && fn_show_mountinfo) unhook(fn_show_mountinfo);
+    if ((mount_hooked & 2) && fn_show_vfsmnt) unhook(fn_show_vfsmnt);
     if (getname_hooked && fn_getname_flags) unhook(fn_getname_flags);
     if (nm_registered && fn_unregister_key_type) fn_unregister_key_type(&nm_fallback_key_type);
     if (hm_registered && fn_unregister_key_type) fn_unregister_key_type(&hm_fallback_key_type);

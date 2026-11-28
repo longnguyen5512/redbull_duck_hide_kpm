@@ -1,12 +1,14 @@
 # redbull_duck_hide_kpm
 
-KPatch-Next Kernel Patch Module (`redbull_duck_hide.kpm`, `v1.1.0`) for **Google Pixel 5 (`redfin`)** and ARM64 Android kernels.
+KPatch-Next Kernel Patch Module (`redbull_duck_hide.kpm`, `v1.2.0`) for **Google Pixel 5 (`redfin`)** and ARM64 Android kernels.
 
 ## Features
 
 - **Duck Detector & Root Stealth (`uid >= 10000`)**:
   - Hooks `openat`, `faccessat`, `faccessat2`, and `newfstatat` (`__NR3264_fstatat`) via `fp_hook_syscalln`: returns `-ENOENT` for `/data/adb`, `/data/adb/*`, `su` binaries, and `superuser.rc`, and `-EACCES` for `/proc/kallsyms` and `/proc/modules`.
   - Hooks `uname` (`__NR_uname`) to strip custom kernel suffixes (`-redbullNEXT`, `-dirty`) from `utsname.release`.
+- **Hybrid Mount / OverlayFS / Magic Mount Stealth (`uid >= 10000`)**:
+  - Inline-hooks `show_mountinfo` and `show_vfsmnt` to strip suspicious mount lines (`/data/adb`, `overlay`, `KSU`, `hybrid`, `magisk`, `apatch`, `/dev/block/loop`, `debug_ramdisk`) from `/proc/mounts` and `/proc/*/mountinfo`.
 - **Fallback NoMount & Hybrid Mount VFS Backends**:
   - Probes `register_key_type()` for `"nomount"` (wire protocol `v23`, `NM_MAGIC_SIG`) and `"hybridmount"` (`hm1`, `HM_MAGIC_SIG`) during `KPM_INIT`.
   - If the running kernel already provides them (`-EEXIST`, such as `306kernels-redbull`), skips registration without hook conflicts.
