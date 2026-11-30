@@ -1,6 +1,6 @@
 # redbull_duck_hide_kpm
 
-KPatch-Next Kernel Patch Module (`redbull_duck_hide.kpm`, `v1.2.0`) for **Google Pixel 5 (`redfin`)** and ARM64 Android kernels.
+KPatch-Next Kernel Patch Module (`redbull_duck_hide.kpm`, `v1.3.0`) for **Google Pixel 5 (`redfin`)** and ARM64 Android kernels.
 
 ## Features
 
@@ -9,12 +9,15 @@ KPatch-Next Kernel Patch Module (`redbull_duck_hide.kpm`, `v1.2.0`) for **Google
   - Hooks `uname` (`__NR_uname`) to strip custom kernel suffixes (`-redbullNEXT`, `-dirty`) from `utsname.release`.
 - **Hybrid Mount / OverlayFS / Magic Mount Stealth (`uid >= 10000`)**:
   - Inline-hooks `show_mountinfo` and `show_vfsmnt` to strip suspicious mount lines (`/data/adb`, `overlay`, `KSU`, `hybrid`, `magisk`, `apatch`, `/dev/block/loop`, `debug_ramdisk`) from `/proc/mounts` and `/proc/*/mountinfo`.
-- **Fallback NoMount & Hybrid Mount VFS Backends**:
-  - Probes `register_key_type()` for `"nomount"` (wire protocol `v23`, `NM_MAGIC_SIG`) and `"hybridmount"` (`hm1`, `HM_MAGIC_SIG`) during `KPM_INIT`.
-  - If the running kernel already provides them (`-EEXIST`, such as `306kernels-redbull`), skips registration without hook conflicts.
-  - If missing (e.g. stock/unpatched GKI kernels), handles userspace `key_type` payloads (`GET_VERSION`, `ADD_RULE`, `DEL_RULE`, `ADD_UID`, `DEL_UID`, `CLEAR_*`, `BLOCK_ISOLATED`) and hooks `getname_flags()` for VFS path redirection and per-UID whiteouts.
+- **Fallback NoMount / Hybrid Mount VFS Backend** (only for kernels with neither driver built in):
+  - Stays off when `kallsyms` shows a built-in driver, such as on `306kernels-redbull`.
+  - Registers no `key_type`. It answers only the `add_key()` calls the kernel rejected with `-ENODEV`, so it is harmless even when embedded in `boot.img` (`pre-kernel-init`).
+  - Serves one backend per boot, `"nomount"` (`v23`) or `"hybridmount"` (`hm1`), chosen on first use by the installed KernelSU module (`nomount` / `hybrid_mount`, including a pending install in `modules_update`). With neither installed, or the module disabled, it does nothing. If both are present, only the one linked at `/data/adb/metamodule` counts.
+  - Handles `GET_VERSION`, `ADD_RULE`, `DEL_RULE`, `ADD_UID`, `DEL_UID`, `CLEAR_*` and `BLOCK_ISOLATED`, and applies redirects and per-UID whiteouts in a `getname_flags()` hook. Rule and UID listing (`GET_LIST`, `GET_UIDS`) are not implemented.
 - **Runtime Control (`KPM_CTL0`)**:
-  - Supports `enable` / `disable` and prints `blocked`, `uname`, `nm_fb`, `hm_fb`, and `vfs_redir` counters to `dmesg`.
+  - Supports `enable` / `disable` and prints `blocked`, `uname`, `mount_hide`, `vfs_native`, `vfs_fallback` and `vfs_redir` to `dmesg`.
+
+> **Upgrading from `v1.2.0` or older:** remove an embedded copy from `boot.img` first. Those versions took the `nomount` / `hybridmount` key types before the kernel could register them, which broke both drivers.
 
 ## Build
 

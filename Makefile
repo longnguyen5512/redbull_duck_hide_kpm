@@ -7,7 +7,8 @@ CC := /Users/karrynguyen/Library/Android/sdk/ndk/23.1.7779620/toolchains/llvm/pr
 INCLUDE_DIRS := . include patch/include linux/include linux/arch/arm64/include linux/tools/arch/arm64/include
 INCLUDE_FLAGS := $(foreach dir,$(INCLUDE_DIRS),-I$(KP_DIR)/kernel/$(dir))
 
-CFLAGS := -Wall -O2 -fno-PIC -fno-common -ffreestanding -nostdinc -mgeneral-regs-only $(INCLUDE_FLAGS)
+# -mno-outline-atomics: a KPM has no libgcc/compiler-rt to resolve __aarch64_* helpers.
+CFLAGS := -Wall -O2 -fno-PIC -fno-common -ffreestanding -nostdinc -mgeneral-regs-only -mno-outline-atomics $(INCLUDE_FLAGS)
 
 all: redbull_duck_hide.kpm
 
